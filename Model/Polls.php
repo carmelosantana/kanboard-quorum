@@ -763,10 +763,11 @@ final class Polls extends Base
         $values['description'] = self::summarize((string)$original['description'], $values['description'], (int)$poll['id']);
         $values['date_modification'] = time();
         $reopen = !(int)$original['is_active'];
-        $status = $reopen ? ', is_active=1, date_completed=0' : '';
-        $columns = implode(', ', array_map(static fn ($c) => $c.'=?', array_keys($values)));
-        $written = $this->run("UPDATE tasks SET $columns$status WHERE id=? AND project_id=?",
-            [...array_values($values), $task, $project])->rowCount() > 0;
+        // Bound, not inlined: PostgreSQL stores is_active as a boolean and takes '1' only as a parameter.
+        $set = $values + ($reopen ? ['is_active' => 1, 'date_completed' => 0] : []);
+        $columns = implode(', ', array_map(static fn ($c) => $c.'=?', array_keys($set)));
+        $written = $this->run("UPDATE tasks SET $columns WHERE id=? AND project_id=?",
+            [...array_values($set), $task, $project])->rowCount() > 0;
         if ($written) {
             $this->events($task, [TaskModel::EVENT_CREATE_UPDATE, TaskModel::EVENT_UPDATE], $values, $original);
             if ($reopen) {
