@@ -339,6 +339,67 @@ final class PollsTest extends Base
         self::assertSame($this->p, (int)$tasks[1]['project_id']);
     }
 
+    public function testReschedulingRewritesOnlyQuorumsTextAndReopensTheTask(): void
+    {
+        $poll = $this->poll();
+        [$a, $b, $c] = $this->options($poll);
+        self::assertTrue($this->polls->answer($this->p, $poll, $a, 'yes'));
+        self::assertTrue($this->act($poll, 'schedule', ['option' => $a]));
+        $task = (int)$this->row($poll)['task_id'];
+        $generated = $this->tasks()[0]['description'];
+        self::assertStringContainsString('Tue 4 Mar 2031, 18:00–19:30', $generated);
+        self::assertStringContainsString('Yes: Lead Example.', $generated);
+        // People add their own text around it; a browser form posts CRLF line endings.
+        $this->container['taskModificationModel']->update(['id' => $task,
+            'description' => "Agenda first.\r\n\r\n".str_replace("\n", "\r\n", $generated)."\r\n\r\nBring the seed tins."]);
+        $this->container['taskStatusModel']->close($task);
+        self::assertTrue($this->act($poll, 'reopen'));
+        self::assertTrue($this->act($poll, 'schedule', ['option' => $b], null, $errors, $notice));
+        self::assertNull($notice);
+        $row = $this->tasks()[0];
+        self::assertSame(1, (int)$row['is_active'], 'a closed task reopens when the poll is rescheduled');
+        self::assertStringStartsWith('Agenda first.', $row['description']);
+        self::assertStringEndsWith('Bring the seed tins.', $row['description']);
+        self::assertStringContainsString('Scheduled with Quorum for Wed 5 Mar 2031, 18:30–20:00', $row['description']);
+        self::assertStringNotContainsString('4 Mar', $row['description']);
+        self::assertStringNotContainsString('Yes: Lead Example.', $row['description']);
+        self::assertSame(1, substr_count($row['description'], 'Scheduled with Quorum'));
+
+        // A Quorum paragraph rewritten by hand is kept; the new one goes on top.
+        $this->container['taskModificationModel']->update(['id' => $task, 'description' => 'My own notes only.']);
+        self::assertTrue($this->act($poll, 'reopen'));
+        self::assertTrue($this->act($poll, 'schedule', ['option' => $c]));
+        $description = $this->tasks()[0]['description'];
+        self::assertStringStartsWith('Scheduled with Quorum for Thu 6 Mar 2031, 19:00–20:30', $description);
+        self::assertStringEndsWith("\n\nMy own notes only.", $description);
+        self::assertCount(1, $this->tasks());
+    }
+
+    public function testACopyOfADeletedTaskIsNeverAdopted(): void
+    {
+        $poll = $this->poll();
+        [$a, $b] = $this->options($poll);
+        self::assertTrue($this->act($poll, 'schedule', ['option' => $a]));
+        $original = (int)$this->row($poll)['task_id'];
+        $copy = (int)$this->container['taskDuplicationModel']->duplicate($original);
+        $tasks = array_column($this->tasks(), null, 'id');
+        self::assertSame($tasks[$original]['reference'], $tasks[$copy]['reference'], 'Kanboard copies the reference');
+        $copyStart = (int)$tasks[$copy]['date_started'];
+        $this->container['taskModel']->remove($original);
+        self::assertSame('scheduled', $this->row($poll)['status']);
+        self::assertNull($this->polls->poll($this->p, $poll)['task']);
+        self::assertNull($this->api->getAvailabilitySummary($poll)['task_id']);
+        self::assertTrue($this->act($poll, 'task'));
+        $replacement = (int)$this->row($poll)['task_id'];
+        self::assertNotContains($replacement, [0, $copy]);
+        self::assertTrue($this->act($poll, 'reopen'));
+        self::assertTrue($this->act($poll, 'schedule', ['option' => $b]));
+        $tasks = array_column($this->tasks(), null, 'id');
+        self::assertCount(2, $tasks);
+        self::assertSame($copyStart, (int)$tasks[$copy]['date_started']);
+        self::assertSame(1930498200, (int)$tasks[$replacement]['date_started']);
+    }
+
     public function testListenerFaultsNeverYieldASecondTask(): void
     {
         $hook = $this->container['hook'];
@@ -455,9 +516,9 @@ final class PollsTest extends Base
         [$a, $b, $c] = $this->options($poll);
         self::assertTrue($this->polls->answer($this->p, $poll, $b, 'yes'));
         $revision = $this->revision($poll);
-        self::assertTrue($this->act($poll, 'withdraw', ['option' => $b]));
-        self::assertTrue($this->act($poll, 'withdraw', ['option' => $b]));
-        self::assertSame($revision, $this->revision($poll));
+        self::assertTrue($this->act($poll, 'withdraw', ['option' => $b], $revision));
+        self::assertTrue($this->act($poll, 'withdraw', ['option' => $b], $revision));
+        self::assertSame($revision + 1, $this->revision($poll), 'one claim; the repeat changes nothing');
         self::assertSame(1, $this->container['db']->table('quorum_answers')->count());
         self::assertTrue($this->act($poll, 'withdraw', ['option' => $a]));
         self::assertFalse($this->act($poll, 'withdraw', ['option' => $c], null, $errors));
@@ -466,6 +527,93 @@ final class PollsTest extends Base
         self::assertFalse($this->polls->poll($this->p, $poll)['options'][$b]['withdrawn']);
         self::assertSame('yes', $this->polls->poll($this->p, $poll)['mine'][$b]);
         self::assertFalse($this->act($poll, 'withdraw', ['option' => 999]));
+    }
+
+    public function testOnlyActiveFutureTimesCountAndAWithdrawnTimeComesBack(): void
+    {
+        $times = array_map(static fn ($h) => ['date' => '2031-04-01', 'time' => sprintf('%02d:00', $h)], range(6, 17));
+        $edit = ['title' => 'Plot rota', 'note' => '', 'length' => '60'];
+        $add = static fn (string ...$at) => $edit + ['times' => array_map(static fn ($t) => ['date' => substr($t, 0, 10),
+            'time' => substr($t, 11)], $at)];
+
+        $poll = $this->poll(['times' => $times]);
+        $ids = $this->options($poll);
+        self::assertTrue($this->polls->answer($this->p, $poll, $ids[1], 'yes'));
+        foreach (array_slice($ids, 1) as $o) {
+            self::assertTrue($this->act($poll, 'withdraw', ['option' => $o]));
+        }
+        self::assertTrue($this->act($poll, 'edit', $add('2031-04-02 10:00'), null, $errors), json_encode($errors));
+        // Adding a withdrawn time again brings it back with its answers.
+        self::assertTrue($this->act($poll, 'edit', $add('2031-04-01 07:00'), null, $errors), json_encode($errors));
+        self::assertCount(13, $this->options($poll));
+        $view = $this->polls->poll($this->p, $poll);
+        self::assertFalse($view['options'][$ids[1]]['withdrawn']);
+        self::assertSame('yes', $view['options'][$ids[1]]['answers'][$this->lead]);
+        self::assertFalse($this->act($poll, 'edit', $add('2031-04-01 07:00'), null, $errors));
+        self::assertSame('This time is already on the poll.', $errors['time.0']);
+
+        // Past times leave room as well; twelve active future times are the limit, for adding and restoring.
+        $full = $this->poll(['times' => $times]);
+        self::assertFalse($this->act($full, 'edit', $add('2031-04-02 10:00'), null, $errors));
+        self::assertStringContainsString('up to 12 times', $errors['times']);
+        $this->polls->now = (new \DateTimeImmutable('2031-04-01 07:30', new \DateTimeZone('Europe/Berlin')))->getTimestamp();
+        self::assertTrue($this->act($full, 'edit', $add('2031-04-02 10:00', '2031-04-02 11:00'), null, $errors), json_encode($errors));
+        self::assertFalse($this->act($full, 'edit', $add('2031-04-02 12:00'), null, $errors));
+        self::assertStringContainsString('up to 12 times', $errors['times']);
+        $last = $this->options($full)[11];
+        self::assertTrue($this->act($full, 'withdraw', ['option' => $last]));
+        self::assertTrue($this->act($full, 'edit', $add('2031-04-02 12:00'), null, $errors), json_encode($errors));
+        self::assertFalse($this->act($full, 'restore', ['option' => $last], null, $errors));
+        self::assertStringContainsString('up to 12 times', $errors['form']);
+        self::assertTrue($this->polls->poll($this->p, $full)['options'][$last]['withdrawn']);
+    }
+
+    public function testTwoWithdrawsAtOnceLeaveATime(): void
+    {
+        $poll = $this->poll();
+        [$a, $b, $c] = $this->options($poll);
+        $active = fn () => $this->container['db']->table('quorum_options')->eq('poll_id', $poll)->eq('withdrawn', 0)
+            ->findAllByColumn('id');
+        self::assertTrue($this->act($poll, 'withdraw', ['option' => $c]));
+        // Another manager withdraws b while this request is between its check and its write.
+        $this->race('UPDATE quorum_', static fn () => ["UPDATE quorum_options SET withdrawn=1 WHERE id=$b"]);
+        $ok = $this->act($poll, 'withdraw', ['option' => $a], null, $errors);
+        self::assertTrue($this->raced());
+        self::assertFalse($ok);
+        self::assertStringContainsString('at least one', $errors['form']);
+        // (The simulated request wrote inside this request's transaction, so the refusal rolled it back as well.)
+        self::assertContains($a, array_map('intval', $active()));
+
+        // Two forms drawn from the same page: the second is refused as stale, and its repeat is harmless.
+        self::assertTrue($this->act($poll, 'restore', ['option' => $b]));
+        self::assertTrue($this->act($poll, 'restore', ['option' => $c]));
+        $revision = $this->revision($poll);
+        self::assertTrue($this->act($poll, 'withdraw', ['option' => $a], $revision));
+        self::assertTrue($this->act($poll, 'withdraw', ['option' => $a], $revision));
+        self::assertFalse($this->act($poll, 'withdraw', ['option' => $b], $revision, $errors));
+        self::assertArrayHasKey('stale', $errors);
+        self::assertCount(2, $active());
+    }
+
+    public function testAnAnswerLandingAsThePollIsScheduledIsRefused(): void
+    {
+        $poll = $this->poll();
+        [$a] = $this->options($poll);
+        $this->user('ann', Role::PROJECT_MEMBER);
+        $answers = fn () => $this->container['db']->table('quorum_answers')->count();
+        $this->race('INSERT INTO quorum_answers', static fn () => [
+            "UPDATE quorum_polls SET status='scheduled', final_option_id=$a, revision=revision+1 WHERE id=$poll",
+        ]);
+        $ok = $this->polls->answer($this->p, $poll, $a, 'yes', $error);
+        self::assertTrue($this->raced());
+        self::assertFalse($ok);
+        self::assertSame('This poll is scheduled, so answers are locked.', $error);
+        self::assertSame(0, $answers());
+        // Once open again, the same answer twice in one second is still a success.
+        $this->container['db']->table('quorum_polls')->eq('id', $poll)->update(['status' => 'open', 'final_option_id' => null]);
+        self::assertTrue($this->polls->answer($this->p, $poll, $a, 'yes'));
+        self::assertTrue($this->polls->answer($this->p, $poll, $a, 'yes', $error), (string)$error);
+        self::assertSame(1, $answers());
     }
 
     public function testStaleEditKeepsItsTextAndRepeatsAreHarmless(): void
@@ -647,5 +795,25 @@ final class PollsTest extends Base
         $this->container['api']->global = true;
         $this->expectException(AccessDeniedException::class);
         $this->api->getProjectPolls($this->p);
+    }
+
+    public function testJsonRpcDispatchReachesOnlyTheTwoReads(): void
+    {
+        $handler = $this->container['api']->getProcedureHandler();
+        foreach (['id', 'polls', '__construct'] as $name) {
+            try {
+                $handler->executeProcedure($name, ['123']);
+                self::fail($name.' was callable over JSON-RPC');
+            } catch (\BadFunctionCallException) {
+                self::assertTrue(true);
+            }
+        }
+        $poll = $this->poll();
+        $list = $handler->executeProcedure('getProjectPolls', ['project_id' => $this->p, 'status' => 'open']);
+        self::assertSame($poll, $list['polls'][0]['id']);
+        self::assertSame($poll, $handler->executeProcedure('getAvailabilitySummary', [$poll])['id']);
+        $this->container['api']->global = true;
+        $this->expectException(AccessDeniedException::class);
+        $handler->executeProcedure('getAvailabilitySummary', [$poll]);
     }
 }

@@ -29,6 +29,7 @@ final class ControllerTest extends Base
         if ($ajax) {
             $server['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
         }
+        unset($this->container['request'], $this->container['response']);
         $this->container['request'] = new Request($this->container, $server,
             $query + ['plugin' => 'Quorum', 'project_id' => $this->p], $post ?? []);
         $this->container['response'] = $response = new class ($this->container) extends Response {
@@ -213,14 +214,35 @@ final class ControllerTest extends Base
         [, $location] = $this->call('update', ['poll_id' => $poll], ['operation' => 'withdraw', 'revision' => 2, 'option' => $a]);
         self::assertSame((string)$a, self::query($location)['undo']);
         [$body] = $this->call('show', ['poll_id' => $poll, 'undo' => $a]);
-        self::assertMatchesRegularExpression('/name="operation" value="restore"/', $body);
+        // Withdrawing claims the revision, so Undo carries the new one.
+        self::assertMatchesRegularExpression('/name="operation" value="restore"><input type="hidden" name="revision" value="3">/', $body);
         self::assertStringContainsString('Undo', $body);
 
-        [, $location] = $this->call('update', ['poll_id' => $poll], ['operation' => 'cancel', 'revision' => 2]);
+        [, $location] = $this->call('update', ['poll_id' => $poll], ['operation' => 'cancel', 'revision' => 3]);
         self::assertSame('show', self::query($location)['action']);
-        [, $location] = $this->call('update', ['poll_id' => $poll], ['operation' => 'delete', 'revision' => 3]);
+        [, $location] = $this->call('update', ['poll_id' => $poll], ['operation' => 'delete', 'revision' => 4]);
         self::assertSame('index', self::query($location)['action']);
         self::assertSame(0, $this->container['db']->table('quorum_polls')->count());
+    }
+
+    public function testEditOfAPollNoLongerOpenRedirectsWithTheTypedText(): void
+    {
+        $poll = $this->poll();
+        [$a] = $this->options($poll);
+        self::assertTrue($this->act($poll, 'schedule', ['option' => $a]));
+        [, $location] = $this->call('update', ['poll_id' => $poll], ['operation' => 'edit', 'revision' => 1,
+            'title' => 'My <em>typed</em> title', 'note' => 'Typed 100% note', 'length' => '45',
+            'times' => [['date' => '2031-03-09', 'time' => '08:15'], ['date' => '', 'time' => '']]]);
+        // A redirect, so reloading the page cannot post the edit again.
+        self::assertSame('show', self::query($location)['action']);
+        $flash = session_get('flash')['failure'] ?? '';
+        foreach (['Only open polls can be edited.', 'My <em>typed</em> title', 'Typed 100% note', '2031-03-09 08:15'] as $kept) {
+            self::assertStringContainsString($kept, $flash);
+        }
+        [$body] = $this->call('show', ['poll_id' => $poll]);
+        self::assertStringContainsString('My &lt;em&gt;typed&lt;/em&gt; title', $body);
+        self::assertStringNotContainsString('<em>typed', $body);
+        self::assertSame('Seed swap planning', $this->row($poll)['title']);
     }
 
     public function testScheduleFromThePage(): void

@@ -261,7 +261,11 @@ final class Polls extends Base
         return array_slice($names, 0, self::PENDING_LIMIT, true);
     }
 
-    /** The poll's task while it is still in the poll's project: by link, then by the reserved reference. */
+    /**
+     * The poll's task while it is still in the poll's project. Once linked, only the stored ID counts: Kanboard copies
+     * a task's reference to duplicates and recurrences, so the reserved reference is kept (and looked up) only while a
+     * task creation is waiting to be linked.
+     */
     private function task(array $poll): ?array
     {
         $tasks = fn () => $this->db->table('tasks')->columns('id', 'title', 'is_active')->eq('project_id', $poll['project_id']);
@@ -340,10 +344,31 @@ final class Polls extends Base
             $error = 'You cannot answer this poll.';
             return false;
         }
+        if (($error = $this->unanswerable($project, $poll, $option)) !== null) {
+            return false;
+        }
+        // The write repeats the checks, so a poll scheduled or a time withdrawn since the read above takes no answer.
+        // PostgreSQL also share-locks the poll row, so a schedule claim in flight is waited for and then seen.
+        $now = $this->now();
+        $lock = DB_DRIVER === 'postgres' ? ' FOR SHARE OF p' : '';
+        $upsert = DB_DRIVER === 'mysql'
+            ? ' ON DUPLICATE KEY UPDATE answer=VALUES(answer), answered_at=VALUES(answered_at)'
+            : ' ON CONFLICT (option_id,user_id) DO UPDATE SET answer=excluded.answer, answered_at=excluded.answered_at';
+        $written = $this->run('INSERT INTO quorum_answers (option_id,user_id,answer,answered_at)
+            SELECT o.id, '.$this->me().', ?, '.$now.' FROM quorum_options o JOIN quorum_polls p ON p.id=o.poll_id
+            WHERE o.id=? AND p.id=? AND p.project_id=? AND p.status=? AND o.withdrawn=0 AND o.starts_at>?'.$lock.$upsert,
+            [$answer, $option, $poll, $project, 'open', $now])->rowCount();
+        // MySQL counts an upsert that changed nothing as zero rows, so look again before reporting a failure.
+        return $written > 0 || ($error = $this->unanswerable($project, $poll, $option)) === null;
+    }
+
+    /** Why the user's answer for this time cannot be taken now, or null when it can. */
+    private function unanswerable(int $project, int $poll, int $option): ?string
+    {
         $row = $this->run('SELECT p.status, o.starts_at, o.withdrawn FROM quorum_options o
             JOIN quorum_polls p ON p.id=o.poll_id WHERE o.id=? AND p.id=? AND p.project_id=?', [$option, $poll, $project])
             ->fetch(PDO::FETCH_ASSOC);
-        $error = match (true) {
+        return match (true) {
             !$row => 'That time is no longer on the poll.',
             $row['status'] === 'scheduled' => 'This poll is scheduled, so answers are locked.',
             $row['status'] !== 'open' => 'This poll was cancelled.',
@@ -351,15 +376,6 @@ final class Polls extends Base
             (int)$row['starts_at'] <= $this->now() => 'That time has passed.',
             default => null,
         };
-        if ($error !== null) {
-            return false;
-        }
-        $upsert = DB_DRIVER === 'mysql'
-            ? ' ON DUPLICATE KEY UPDATE answer=VALUES(answer), answered_at=VALUES(answered_at)'
-            : ' ON CONFLICT (option_id,user_id) DO UPDATE SET answer=excluded.answer, answered_at=excluded.answered_at';
-        $this->run('INSERT INTO quorum_answers (option_id,user_id,answer,answered_at) VALUES (?,?,?,?)'.$upsert,
-            [$option, $this->me(), $answer, $this->now()]);
-        return true;
     }
 
     /**
@@ -395,7 +411,7 @@ final class Polls extends Base
                 return $this->edit($poll, $revision, $input, $errors);
             case 'withdraw':
             case 'restore':
-                return $this->toggle($poll, $option, $action === 'withdraw', $errors);
+                return $this->toggle($poll, $option, $revision, $action === 'withdraw', $errors);
             case 'schedule':
                 return $this->schedule($poll, $option, $revision, $errors, $notice);
             case 'task':
@@ -435,9 +451,9 @@ final class Polls extends Base
     /** One guarded update that also bumps the revision: true when this request won it. */
     private function claim(array $poll, int $revision, array $set, array $statuses): bool
     {
-        $columns = implode(', ', array_map(static fn ($c) => $c.'=?', array_keys($set)));
+        $columns = implode('', array_map(static fn ($c) => $c.'=?, ', array_keys($set)));
         $in = implode(',', array_fill(0, count($statuses), '?'));
-        return $this->run("UPDATE quorum_polls SET $columns, revision=revision+1
+        return $this->run("UPDATE quorum_polls SET {$columns}revision=revision+1
             WHERE id=? AND project_id=? AND revision=? AND status IN ($in)",
             [...array_values($set), $poll['id'], $poll['project_id'], $revision, ...$statuses])->rowCount() === 1;
     }
@@ -459,8 +475,18 @@ final class Polls extends Base
         if ($fields === null || $new === null || $errors) {
             return false;
         }
-        $existing = array_map('intval', $this->db->table('quorum_options')->eq('poll_id', $poll['id'])
-            ->findAllByColumn('starts_at'));
+        $existing = [];
+        $active = [];
+        $withdrawn = [];
+        foreach ($this->db->table('quorum_options')->columns('id', 'starts_at', 'withdrawn')->eq('poll_id', $poll['id'])
+            ->findAll() as $row) {
+            $existing[] = $ts = (int)$row['starts_at'];
+            if ((int)$row['withdrawn']) {
+                $withdrawn[$ts] = (int)$row['id'];
+            } elseif ($ts > $this->now()) {
+                $active[] = $ts;
+            }
+        }
         if ((int)$poll['revision'] !== $revision) {
             // A repeated submit of a form that was already saved.
             if ([$poll['title'], $poll['note'], (int)$poll['length']] === $fields && !array_diff($new, $existing)) {
@@ -469,7 +495,12 @@ final class Polls extends Base
             $errors['stale'] = self::STALE.' Your changes are still in the form. Save again to apply them.';
             return false;
         }
-        if (Slots::parse($input['times'] ?? [], $zone, $this->now(), $errors, $existing, 0) === null) {
+        // Only active future times count toward the limit; adding a withdrawn time again restores it with its answers.
+        if (Slots::parse($input['times'] ?? [], $zone, $this->now(), $errors, $active, 0) === null) {
+            return false;
+        }
+        if (count($existing) + count(array_diff($new, array_keys($withdrawn))) > Slots::STORED) {
+            $errors['times'] = 'This poll holds too many past and withdrawn times. Start a new poll for more.';
             return false;
         }
         $this->db->startTransaction();
@@ -480,7 +511,11 @@ final class Polls extends Base
                 return false;
             }
             foreach ($new as $ts) {
-                $this->run('INSERT INTO quorum_options (poll_id,starts_at,withdrawn) VALUES (?,?,0)', [$poll['id'], $ts]);
+                if (isset($withdrawn[$ts])) {
+                    $this->run('UPDATE quorum_options SET withdrawn=0 WHERE id=? AND poll_id=?', [$withdrawn[$ts], $poll['id']]);
+                } else {
+                    $this->run('INSERT INTO quorum_options (poll_id,starts_at,withdrawn) VALUES (?,?,0)', [$poll['id'], $ts]);
+                }
             }
             $this->db->closeTransaction();
             return true;
@@ -489,7 +524,11 @@ final class Polls extends Base
         }
     }
 
-    private function toggle(array $poll, int $option, bool $withdraw, array &$errors): bool
+    /**
+     * Withdraws or restores one time. The change claims the poll's revision first, so two forms drawn from the same
+     * page apply once, and the limits are counted after the claim, while no other change to this poll can land.
+     */
+    private function toggle(array $poll, int $option, int $revision, bool $withdraw, array &$errors): bool
     {
         if ($poll['status'] !== 'open') {
             $errors['form'] = 'Only open polls can change their times.';
@@ -503,14 +542,27 @@ final class Polls extends Base
         if ((bool)(int)$row['withdrawn'] === $withdraw) {
             return true;
         }
-        if ($withdraw && $this->db->table('quorum_options')->eq('poll_id', $poll['id'])->eq('withdrawn', 0)->count() <= 1) {
-            $errors['form'] = 'Keep at least one time on the poll.';
-            return false;
+        $this->db->startTransaction();
+        try {
+            if (!$this->claim($poll, $revision, [], ['open'])) {
+                return $this->stale($errors);
+            }
+            $count = fn (string $where, array $args = []) => (int)$this->run('SELECT COUNT(*) FROM quorum_options
+                WHERE poll_id=? AND withdrawn=0'.$where, [$poll['id'], ...$args])->fetchColumn();
+            if ($withdraw && $count(' AND id<>?', [$option]) < 1) {
+                $errors['form'] = 'Keep at least one time on the poll.';
+                return false;
+            }
+            if (!$withdraw && (int)$row['starts_at'] > $this->now() && $count(' AND starts_at>?', [$this->now()]) >= Slots::MAX) {
+                $errors['form'] = 'A poll can hold up to '.Slots::MAX.' times. Withdraw one before restoring this one.';
+                return false;
+            }
+            $this->run('UPDATE quorum_options SET withdrawn=? WHERE id=? AND poll_id=?', [(int)$withdraw, $option, $poll['id']]);
+            $this->db->closeTransaction();
+            return true;
+        } finally {
+            $this->db->cancelTransaction();
         }
-        $this->run("UPDATE quorum_options SET withdrawn=? WHERE id=? AND poll_id=?
-            AND EXISTS (SELECT 1 FROM quorum_polls WHERE id=? AND status='open')",
-            [(int)$withdraw, $option, $poll['id'], $poll['id']]);
-        return true;
     }
 
     private function schedule(array $poll, int $option, int $revision, array &$errors, ?string &$notice): bool
@@ -527,7 +579,7 @@ final class Polls extends Base
             return false;
         }
         $linked = $this->task($poll);
-        $reference = $linked && $poll['task_ref'] ? $poll['task_ref'] : 'quorum-'.bin2hex(random_bytes(16));
+        $reference = $linked ? null : 'quorum-'.bin2hex(random_bytes(16));
         $set = ['status' => 'scheduled', 'final_option_id' => $option, 'task_ref' => $reference,
             'task_id' => $linked['id'] ?? null];
         if (!$this->claim($poll, $revision, $set, ['open'])) {
@@ -552,7 +604,8 @@ final class Polls extends Base
             return false;
         }
         if ($task = $this->task($poll)) {
-            $this->db->table('quorum_polls')->eq('id', $poll['id'])->isNull('task_id')->update(['task_id' => $task['id']]);
+            $this->db->table('quorum_polls')->eq('id', $poll['id'])->isNull('task_id')
+                ->update(['task_id' => $task['id'], 'task_ref' => null]);
             return true;
         }
         $time = $this->db->table('quorum_options')->eq('id', $poll['final_option_id'])->eq('poll_id', $poll['id'])->findOne();
@@ -637,23 +690,55 @@ final class Polls extends Base
                 ->asc('id')->findOneColumn('id');
         }
         if ($task) {
-            $this->db->table('quorum_polls')->eq('id', $poll['id'])->eq('task_ref', $reference)->update(['task_id' => $task]);
+            $this->db->table('quorum_polls')->eq('id', $poll['id'])->eq('task_ref', $reference)
+                ->update(['task_id' => $task, 'task_ref' => null]);
         }
         return $task;
     }
 
+    /**
+     * Moves the poll's task to the new time: dates, title and Quorum's own paragraphs of the description, keeping text
+     * people added around them. A closed task is opened again, since the meeting is back on.
+     */
     private function moveTask(int $task, array $poll, array $time): bool
     {
         $values = $this->taskValues($poll, $time);
-        unset($values['description']);
-        try {
-            $this->taskModificationModel->update(['id' => $task] + $values);
-        } catch (\Throwable $e) {
-            $this->logger->warning('Quorum task update interrupted ('.$e::class.')');
+        $current = $this->db->table('tasks')->columns('description', 'is_active')->eq('id', $task)->findOne();
+        if (!$current) {
+            return false;
         }
-        $this->db->cancelTransaction();
-        $row = $this->db->table('tasks')->columns('date_started', 'date_due')->eq('id', $task)->findOne();
-        return $row && (int)$row['date_started'] === $values['date_started'] && (int)$row['date_due'] === $values['date_due'];
+        $values['description'] = self::summarize((string)$current['description'], $values['description'], (int)$poll['id']);
+        $steps = [fn () => $this->taskModificationModel->update(['id' => $task] + $values)];
+        if (!(int)$current['is_active']) {
+            $steps[] = fn () => $this->taskStatusModel->open($task);
+        }
+        foreach ($steps as $step) {
+            try {
+                $step();
+            } catch (\Throwable $e) {
+                $this->logger->warning('Quorum task update interrupted ('.$e::class.')');
+            }
+            $this->db->cancelTransaction();
+        }
+        $row = $this->db->table('tasks')->columns('date_started', 'date_due', 'is_active')->eq('id', $task)->findOne();
+        return $row && (int)$row['date_started'] === $values['date_started'] && (int)$row['date_due'] === $values['date_due']
+            && (int)$row['is_active'] === 1;
+    }
+
+    /**
+     * Replaces the paragraphs Quorum wrote for this poll (the time line, the Yes and Maybe lines and the link back) with
+     * the new ones. When they were edited by hand and no longer match, the new paragraphs go on top of the text.
+     */
+    private static function summarize(string $description, string $summary, int $poll): string
+    {
+        $gap = '(?:\r?\n){2}';
+        $pattern = '/Scheduled with Quorum for [^\r\n]*(?:'.$gap.'(?:Yes|Maybe): [^\r\n]*)*'.$gap
+            .'\[Open the poll\]\([^)\s]*[?&;]poll_id='.$poll.'(?![0-9])[^)\s]*\)/';
+        $replaced = preg_replace_callback($pattern, static fn () => $summary, $description, 1, $count);
+        if ($count === 1 && is_string($replaced)) {
+            return $replaced;
+        }
+        return trim($description) === '' ? $summary : $summary."\n\n".ltrim($description, "\r\n");
     }
 
     /** Switchboard: poll titles in the user's active projects. */

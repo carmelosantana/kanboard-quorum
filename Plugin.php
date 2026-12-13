@@ -12,7 +12,12 @@ final class Plugin extends Base
     {
         $this->container['quorumPolls'] = static fn ($c) => new Polls($c);
         if (isset($this->container['api'])) {
-            $this->api->getProcedureHandler()->withObject(new Procedure($this->container));
+            // Named callbacks, not withObject(): the handler would otherwise reach any method of the object by name.
+            $procedure = new Procedure($this->container);
+            $handler = $this->api->getProcedureHandler();
+            foreach (Procedure::METHODS as $method) {
+                $handler->withCallback($method, \Closure::fromCallable([$procedure, $method]));
+            }
         }
         if (!isset($this->container['hook'])) {
             return;

@@ -9,6 +9,9 @@ use Pimple\Container;
 /** Read-only JSON-RPC methods with the same visibility as Quorum's pages. */
 final class Procedure
 {
+    /** The only methods Plugin registers with the JSON-RPC handler. */
+    public const METHODS = ['getProjectPolls', 'getAvailabilitySummary'];
+
     public function __construct(private Container $container) {}
 
     private function polls(): Polls

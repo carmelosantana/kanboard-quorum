@@ -87,6 +87,29 @@ trait QuorumHarness
         return $this->container['db']->table('tasks')->asc('id')->findAll();
     }
 
+    /**
+     * Runs $other (plain SQL through exec, so it is not hooked itself) once, right before the first prepared statement
+     * starting with $prefix: another request committing between this request's check and its write.
+     */
+    private function race(string $prefix, callable $other): void
+    {
+        $pdo = $this->container['db']->getConnection();
+        $pdo->setAttribute(\PDO::ATTR_STATEMENT_CLASS, [RaceStatement::class]);
+        RaceStatement::$next = [$prefix, static function () use ($pdo, $other): void {
+            foreach ((array)$other() as $sql) {
+                $pdo->exec($sql);
+            }
+        }];
+    }
+
+    private function raced(): bool
+    {
+        $fired = RaceStatement::$next === null;
+        RaceStatement::$next = null;
+        $this->container['db']->getConnection()->setAttribute(\PDO::ATTR_STATEMENT_CLASS, [\PDOStatement::class]);
+        return $fired;
+    }
+
     private function act(int $poll, string $action, array $input = [], ?int $revision = null, ?array &$errors = null,
         ?string &$notice = null): bool
     {

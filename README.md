@@ -25,16 +25,19 @@ integrations are optional.
 4. The organizer or a project manager picks the time under **Schedule** (the best one is preselected) and selects
    **Schedule**. Answers lock and one task appears in the project's first column, starting at that time, due when it
    ends and assigned to the organizer. Its description lists who said yes or maybe and links back to the poll.
-5. **Reopen** unlocks answers and keeps them. Scheduling again moves the same task instead of adding another.
+5. **Reopen** unlocks answers and keeps them. Scheduling again moves the same task instead of adding another: its
+   dates, title and Quorum's own paragraphs in the description change, text you added there stays, and a closed task
+   is reopened.
 
 **Edit poll** changes the title, note and length and adds times. **Withdraw** takes a time out of answering and
 ranking but keeps its answers; the message that follows has **Undo**, and withdrawn times can be restored from
-**Edit poll**. **Cancel poll** keeps everything and **Reopen** undoes it. A cancelled poll can be deleted after a
+**Edit poll** or by adding the same time again. Only active future times count toward the twelve. **Cancel poll**
+keeps everything and **Reopen** undoes it. A cancelled poll can be deleted after a
 confirmation. A time that does not exist in your zone because the clocks change is refused; when clocks go back, a
 repeated wall time means its first occurrence. New times must be in the future, and past times take no answers.
 
 If someone changed the poll after you opened the edit form, your text stays in the form with a note, and saving
-again applies it. Submitting the same form twice creates one poll, records one answer, and schedules once.
+again applies it. If the poll was scheduled or cancelled meanwhile, the poll page says so and repeats what you typed. Submitting the same form twice creates one poll, records one answer, and schedules once.
 
 ## Who can do what
 

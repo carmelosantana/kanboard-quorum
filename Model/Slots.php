@@ -11,6 +11,8 @@ final class Slots
     public const LENGTHS = [15, 30, 45, 60, 90, 120, 180, 240, 480];
     public const DEFAULT_LENGTH = 60;
     public const MAX = 12;
+    /** Times one poll may store, counting past and withdrawn ones. */
+    public const STORED = 48;
     public const ANSWERS = ['yes', 'maybe', 'no'];
 
     public static function zone(string $name): DateTimeZone

@@ -80,6 +80,25 @@ final class QuorumController extends BaseController
             ['plugin' => 'Quorum', 'project_id' => $project, 'poll_id' => $poll] + $extra, $anchor);
     }
 
+    /** The text of a rejected edit, to copy back. Not translated: it is the user's own words. */
+    private static function typed(array $input): string
+    {
+        $text = static fn (string $key): string => is_string($input[$key] ?? null) ? trim($input[$key]) : '';
+        $times = [];
+        foreach (is_array($input['times'] ?? null) ? $input['times'] : [] as $row) {
+            $at = is_array($row) ? trim(implode(' ', array_filter([$row['date'] ?? '', $row['time'] ?? ''], 'is_string'))) : '';
+            if ($at !== '') {
+                $times[] = $at;
+            }
+        }
+        $parts = array_filter([
+            $text('title') !== '' ? 'Title: '.$text('title') : '',
+            $text('note') !== '' ? 'Note: '.$text('note') : '',
+            $times ? 'Times: '.implode(', ', $times) : '',
+        ]);
+        return $parts ? 'Not saved, copy what you need. '.implode(' · ', $parts) : '';
+    }
+
     public function save(): void
     {
         $project = $this->post();
@@ -141,8 +160,15 @@ final class QuorumController extends BaseController
         $notice = null;
         $ok = $model->change($project, $id, $operation, (int)$this->field('revision'), $input, $errors, $notice);
         if (!$ok && $operation === 'edit' && $poll && !isset($errors['missing'])) {
-            $current = (int)$this->db->table('quorum_polls')->eq('id', $id)->findOneColumn('revision');
-            $this->show(['values' => $input, 'errors' => $errors, 'revision' => $current]);
+            $current = $this->db->table('quorum_polls')->columns('revision', 'status')->eq('id', $id)->findOne();
+            if (($current['status'] ?? '') === 'open') {
+                $this->show(['values' => $input, 'errors' => $errors, 'revision' => (int)$current['revision']]);
+                return;
+            }
+            // The poll was scheduled or cancelled meanwhile, so there is no Edit form to keep the text in: say why and
+            // repeat what was typed, after a redirect so a reload cannot post it again.
+            $this->flash->failure(t(reset($errors) ?: 'Only open polls can be edited.').' '.self::typed($input));
+            $this->response->redirect($this->showUrl($project, $id));
             return;
         }
         if (!$ok) {
