@@ -55,7 +55,8 @@ Answers are not anonymous. There are no public or guest voting links: voters sig
 Deleting a project deletes its polls, times and answers. Deleting a user deletes their answers; polls they organized
 stay and project managers keep control. Removing someone from a project ends their access at once; their answers
 stay. Deleting a poll leaves its task on the board. If the task is deleted, the scheduled poll offers **Create the
-task**. If the task moves to another project, Quorum stops showing and updating it. Removing the plugin folder leaves
+task**. If the task moves to another project, Quorum stops showing and updating it, even when the move lands while a
+reschedule is being saved; the poll then offers **Create the task**. Removing the plugin folder leaves
 the database tables in place.
 
 ## Data for agents
@@ -73,8 +74,13 @@ procedures. Unknown ids and polls you cannot open get the same access error.
 - Timed polls only: no all-day dates, recurring meetings, calendar invitations or reminders.
 - Answers can be changed but not cleared.
 - The list pages by offset; a poll created while you page can shift an entry to the next page.
-- When a listener throws after Kanboard saved the task under a rewritten reference, Quorum links the newest task this
-  user just created in the project with the poll's title.
+- Quorum identifies its task only by the ID Kanboard returns and the reference it reserved. When a listener throws
+  after Kanboard saved the task under a rewritten reference, the poll stays scheduled with no task and says so; check
+  the board before **Create the task**, which adds a new one.
+- If the poll is rescheduled in another tab while its task is being created, the task that lost the race stays on
+  the board unlinked and the message names it. Quorum never deletes tasks.
+- If the task's creation was cut off before Quorum could link it, **Create the task** waits for it; Reopen and
+  Schedule again to reserve a new one.
 
 ## Tests
 

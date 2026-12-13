@@ -3,6 +3,7 @@ namespace Kanboard\Plugin\Quorum\Model;
 
 use Kanboard\Core\Base;
 use Kanboard\Core\Security\Role;
+use Kanboard\Model\TaskModel;
 use PDO;
 use PDOStatement;
 
@@ -19,6 +20,10 @@ final class Polls extends Base
     public const STATUSES = ['open', 'scheduled', 'cancelled'];
     public const ACTIONS = ['edit', 'withdraw', 'restore', 'schedule', 'task', 'reopen', 'cancel', 'delete'];
     private const STALE = 'Someone changed this poll after you opened it.';
+    private const NOT_CREATED = 'Kanboard did not create the task. Use Create the task to try again.';
+    private const UNSURE = 'Kanboard reported an error while creating the task. Check the board before you use Create the task,'
+        .' which adds a new one.';
+    private const IN_FLIGHT = 'Quorum is still creating the task for this poll. Reload the page in a moment.';
 
     /** Test clock. */
     public ?int $now = null;
@@ -449,12 +454,12 @@ final class Polls extends Base
     }
 
     /** One guarded update that also bumps the revision: true when this request won it. */
-    private function claim(array $poll, int $revision, array $set, array $statuses): bool
+    private function claim(array $poll, int $revision, array $set, array $statuses, string $also = ''): bool
     {
         $columns = implode('', array_map(static fn ($c) => $c.'=?, ', array_keys($set)));
         $in = implode(',', array_fill(0, count($statuses), '?'));
         return $this->run("UPDATE quorum_polls SET {$columns}revision=revision+1
-            WHERE id=? AND project_id=? AND revision=? AND status IN ($in)",
+            WHERE id=? AND project_id=? AND revision=? AND status IN ($in)$also",
             [...array_values($set), $poll['id'], $poll['project_id'], $revision, ...$statuses])->rowCount() === 1;
     }
 
@@ -587,16 +592,25 @@ final class Polls extends Base
             return ($now['status'] === 'scheduled' && (int)$now['final_option_id'] === $option) || $this->stale($errors);
         }
         $poll = $this->fresh($poll);
-        $ok = $linked ? $this->moveTask($linked['id'], $poll, $time) : $this->createTask($poll, $time, $reference) > 0;
-        if (!$ok) {
-            $notice = $linked
-                ? 'Scheduled, but Kanboard did not update task #'.$linked['id'].'. Check its dates.'
-                : 'Scheduled, but Kanboard did not create the task. Use Create the task to try again.';
+        if (!$linked) {
+            if ($this->createTask($poll, $time, $reference, $problem) === 0) {
+                $notice = 'Scheduled. '.$problem;
+            }
+            return true;
         }
+        $notice = match ($this->moveTask($linked['id'], $poll, $time)) {
+            'moved' => null,
+            'gone' => 'Scheduled. Task #'.$linked['id'].' left this project, so Quorum left it alone. Use Create the task'
+                .' to add one here.',
+            default => 'Scheduled, but Kanboard did not update task #'.$linked['id'].'. Check its dates.',
+        };
         return true;
     }
 
-    /** Creates the task again for a scheduled poll that has none in its project. */
+    /**
+     * Creates the task again for a scheduled poll that has none in its project. A reserved reference with no task yet
+     * means another request is still creating it, so this one waits instead of reserving a second task.
+     */
     private function retask(array $poll, int $revision, array &$errors): bool
     {
         if ($poll['status'] !== 'scheduled') {
@@ -604,20 +618,41 @@ final class Polls extends Base
             return false;
         }
         if ($task = $this->task($poll)) {
-            $this->db->table('quorum_polls')->eq('id', $poll['id'])->isNull('task_id')
-                ->update(['task_id' => $task['id'], 'task_ref' => null]);
+            if (!$poll['task_id']) {
+                $this->link($poll, (string)$poll['task_ref'], $task['id']);
+            }
             return true;
+        }
+        if ($poll['task_ref'] !== null) {
+            $errors['form'] = self::IN_FLIGHT;
+            return false;
         }
         $time = $this->db->table('quorum_options')->eq('id', $poll['final_option_id'])->eq('poll_id', $poll['id'])->findOne();
         $reference = 'quorum-'.bin2hex(random_bytes(16));
-        if (!$time || !$this->claim($poll, $revision, ['task_ref' => $reference, 'task_id' => null], ['scheduled'])) {
-            return $this->task($this->fresh($poll)) !== null || $this->stale($errors);
+        if (!$time || !$this->claim($poll, $revision, ['task_ref' => $reference, 'task_id' => null], ['scheduled'],
+            ' AND task_ref IS NULL')) {
+            $now = $this->fresh($poll);
+            if ($this->task($now) !== null) {
+                return true;
+            }
+            if ($now['task_ref'] !== null) {
+                $errors['form'] = self::IN_FLIGHT;
+                return false;
+            }
+            return $this->stale($errors);
         }
-        if ($this->createTask($this->fresh($poll), $time, $reference) > 0) {
+        if ($this->createTask($this->fresh($poll), $time, $reference, $problem) > 0) {
             return true;
         }
-        $errors['form'] = 'Kanboard did not create the task. Try again, or check the project settings.';
+        $errors['form'] = $problem;
         return false;
+    }
+
+    /** Links a task to the poll while the poll still holds the reference it was created under. */
+    private function link(array $poll, string $reference, int $task): bool
+    {
+        return $this->run('UPDATE quorum_polls SET task_id=?, task_ref=NULL WHERE id=? AND task_ref=? AND task_id IS NULL',
+            [$task, $poll['id'], $reference])->rowCount() === 1;
     }
 
     private function taskValues(array $poll, array $time): array
@@ -653,15 +688,22 @@ final class Polls extends Base
     }
 
     /**
-     * Creates the poll's task after the claim has committed, so listeners never run while Quorum holds a row.
-     * The returned ID is trusted first, then the reserved reference. When a listener threw after saving, a task this
-     * user just created here under the same title is linked instead, so a retry cannot add a second one.
+     * Creates the poll's task after the claim has committed, so listeners never run while Quorum holds a row. Only the
+     * ID Kanboard returns and the reserved reference identify the task; nothing else is guessed. Returns the linked
+     * task, or 0 with the reason in $problem:
+     * - no task found: the reference is released, so Create the task can reserve a new one;
+     * - the poll took another reference meanwhile: the new task stays on the board, unlinked, and the reason names it.
      */
-    private function createTask(array $poll, array $time, string $reference): int
+    private function createTask(array $poll, array $time, string $reference, ?string &$problem = null): int
     {
+        $problem = null;
         $project = (int)$poll['project_id'];
+        $release = fn () => $this->run('UPDATE quorum_polls SET task_ref=NULL WHERE id=? AND task_ref=? AND task_id IS NULL',
+            [$poll['id'], $reference]);
         $column = $this->column($project);
         if (!$column) {
+            $release();
+            $problem = self::NOT_CREATED;
             return 0;
         }
         $organizer = (int)$poll['organizer_id'];
@@ -685,44 +727,76 @@ final class Polls extends Base
         if (!$task) {
             $task = (int)$tasks()->eq('reference', $reference)->asc('id')->findOneColumn('id');
         }
-        if (!$task && $failed) {
-            $task = (int)$tasks()->gt('id', $before)->eq('title', $values['title'])->eq('creator_id', $this->me())
-                ->asc('id')->findOneColumn('id');
+        if (!$task) {
+            $release();
+            $problem = $failed ? self::UNSURE : self::NOT_CREATED;
+            return 0;
         }
-        if ($task) {
-            $this->db->table('quorum_polls')->eq('id', $poll['id'])->eq('task_ref', $reference)
-                ->update(['task_id' => $task, 'task_ref' => null]);
+        if ($this->link($poll, $reference, $task) || (int)$this->fresh($poll)['task_id'] === $task) {
+            return $task;
         }
-        return $task;
+        $this->logger->warning('Quorum left task #'.$task.' unlinked: its poll changed while it was created');
+        $problem = 'Kanboard created task #'.$task.', but this poll was linked to another task meanwhile. Task #'.$task
+            .' stays on the board; delete it if it is a duplicate.';
+        return 0;
     }
 
     /**
      * Moves the poll's task to the new time: dates, title and Quorum's own paragraphs of the description, keeping text
      * people added around them. A closed task is opened again, since the meeting is back on.
+     *
+     * Every read and the write are bound to the poll's project, so a task that left it is never touched: the poll
+     * forgets it ('gone'). Quorum writes the row itself under that condition, then sends Kanboard's update and open
+     * events, so the activity stream, notifications and automatic actions still see the change.
+     *
+     * @return string 'moved', 'gone' or 'failed'
      */
-    private function moveTask(int $task, array $poll, array $time): bool
+    private function moveTask(int $task, array $poll, array $time): string
     {
+        $project = (int)$poll['project_id'];
+        $read = fn () => $this->db->table('tasks')->eq('id', $task)->eq('project_id', $project)->findOne();
+        $original = $read();
+        if (!$original) {
+            return $this->forget($poll, $task);
+        }
         $values = $this->taskValues($poll, $time);
-        $current = $this->db->table('tasks')->columns('description', 'is_active')->eq('id', $task)->findOne();
-        if (!$current) {
-            return false;
-        }
-        $values['description'] = self::summarize((string)$current['description'], $values['description'], (int)$poll['id']);
-        $steps = [fn () => $this->taskModificationModel->update(['id' => $task] + $values)];
-        if (!(int)$current['is_active']) {
-            $steps[] = fn () => $this->taskStatusModel->open($task);
-        }
-        foreach ($steps as $step) {
-            try {
-                $step();
-            } catch (\Throwable $e) {
-                $this->logger->warning('Quorum task update interrupted ('.$e::class.')');
+        $values['description'] = self::summarize((string)$original['description'], $values['description'], (int)$poll['id']);
+        $values['date_modification'] = time();
+        $reopen = !(int)$original['is_active'];
+        $status = $reopen ? ', is_active=1, date_completed=0' : '';
+        $columns = implode(', ', array_map(static fn ($c) => $c.'=?', array_keys($values)));
+        $written = $this->run("UPDATE tasks SET $columns$status WHERE id=? AND project_id=?",
+            [...array_values($values), $task, $project])->rowCount() > 0;
+        if ($written) {
+            $this->events($task, [TaskModel::EVENT_CREATE_UPDATE, TaskModel::EVENT_UPDATE], $values, $original);
+            if ($reopen) {
+                $this->events($task, [TaskModel::EVENT_OPEN]);
             }
-            $this->db->cancelTransaction();
         }
-        $row = $this->db->table('tasks')->columns('date_started', 'date_due', 'is_active')->eq('id', $task)->findOne();
-        return $row && (int)$row['date_started'] === $values['date_started'] && (int)$row['date_due'] === $values['date_due']
-            && (int)$row['is_active'] === 1;
+        $row = $read();
+        if (!$row) {
+            return $this->forget($poll, $task);
+        }
+        return (int)$row['date_started'] === $values['date_started'] && (int)$row['date_due'] === $values['date_due']
+            && (int)$row['is_active'] === 1 ? 'moved' : 'failed';
+    }
+
+    /** Unlinks a task that is no longer in the poll's project, so Create the task can add one there. */
+    private function forget(array $poll, int $task): string
+    {
+        $this->run('UPDATE quorum_polls SET task_id=NULL WHERE id=? AND task_id=?', [$poll['id'], $task]);
+        return 'gone';
+    }
+
+    /** Sends Kanboard's task events the way its own models do; a listener fault is logged, never thrown at the user. */
+    private function events(int $task, array $names, array $changes = [], array $original = []): void
+    {
+        try {
+            $this->queueManager->push($this->taskEventJob->withParams($task, $names, $changes, [], $original));
+        } catch (\Throwable $e) {
+            $this->logger->warning('Quorum task event interrupted ('.$e::class.')');
+        }
+        $this->db->cancelTransaction();
     }
 
     /**

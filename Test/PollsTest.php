@@ -3,6 +3,7 @@ namespace Kanboard\Plugin\Quorum\Test;
 
 use JsonRPC\Exception\AccessDeniedException;
 use Kanboard\Core\Security\Role;
+use Kanboard\Model\TaskModel;
 use Kanboard\Plugin\Quorum\Model\Slots;
 use Kanboard\Plugin\Quorum\Plugin;
 use KanboardTests\units\Base;
@@ -354,8 +355,17 @@ final class PollsTest extends Base
             'description' => "Agenda first.\r\n\r\n".str_replace("\n", "\r\n", $generated)."\r\n\r\nBring the seed tins."]);
         $this->container['taskStatusModel']->close($task);
         self::assertTrue($this->act($poll, 'reopen'));
+        // Kanboard's own listeners (activity, notifications, actions) hear the change as an update and a reopen.
+        $heard = [];
+        foreach ([TaskModel::EVENT_UPDATE, TaskModel::EVENT_OPEN] as $event) {
+            $this->container['dispatcher']->addListener($event, function ($e) use (&$heard, $event) {
+                $heard[] = [$event, (int)$e['task_id'], $e['task']['title'] ?? null];
+            });
+        }
         self::assertTrue($this->act($poll, 'schedule', ['option' => $b], null, $errors, $notice));
         self::assertNull($notice);
+        self::assertSame([[TaskModel::EVENT_UPDATE, $task, 'Seed swap planning'], [TaskModel::EVENT_OPEN, $task, 'Seed swap planning']],
+            $heard);
         $row = $this->tasks()[0];
         self::assertSame(1, (int)$row['is_active'], 'a closed task reopens when the poll is rescheduled');
         self::assertStringStartsWith('Agenda first.', $row['description']);
@@ -420,7 +430,7 @@ final class PollsTest extends Base
         self::assertCount(1, $this->tasks());
     }
 
-    public function testRewrittenReferenceThenThrowLinksTheSavedTask(): void
+    public function testRewrittenReferenceThenThrowLeavesThePollUnlinked(): void
     {
         $this->container['hook']->on('model:task:creation:prepare', function (array &$values) {
             $values['reference'] = 'rewritten';
@@ -429,10 +439,12 @@ final class PollsTest extends Base
             throw new \RuntimeException('Interrupted after save');
         });
         $poll = $this->poll();
-        $this->act($poll, 'schedule', ['option' => $this->options($poll)[0]]);
-        self::assertTrue($this->act($poll, 'task'));
+        self::assertTrue($this->act($poll, 'schedule', ['option' => $this->options($poll)[0]], null, $errors, $notice));
+        // Neither the returned ID nor the reference identifies the saved task, so Quorum links nothing and says so.
+        self::assertStringContainsString('Check the board', (string)$notice);
         self::assertCount(1, $this->tasks());
-        self::assertSame((int)$this->tasks()[0]['id'], (int)$this->row($poll)['task_id']);
+        $row = $this->row($poll);
+        self::assertSame(['scheduled', null, null], [$row['status'], $row['task_id'], $row['task_ref']]);
     }
 
     public function testRewrittenReferenceIsLinkedByTheReturnedId(): void
@@ -508,6 +520,129 @@ final class PollsTest extends Base
         self::assertSame((int)$this->tasks()[0]['id'], (int)$this->row($poll)['task_id']);
         self::assertTrue($this->act($poll, 'task'));
         self::assertCount(1, $this->tasks());
+    }
+
+    public function testRescheduleLeavesATaskMovedOutOfTheProjectBeforeTheWrite(): void
+    {
+        $poll = $this->poll();
+        [$a, $b] = $this->options($poll);
+        self::assertTrue($this->act($poll, 'schedule', ['option' => $a]));
+        $task = (int)$this->row($poll)['task_id'];
+        $this->container['taskStatusModel']->close($task);
+        self::assertTrue($this->act($poll, 'reopen'));
+        // A project where the scheduler has no role.
+        $other = $this->container['projectModel']->create(['name' => 'Elsewhere', 'is_private' => 1]);
+        $read = fn () => $this->container['db']->table('tasks')->eq('id', $task)->findOne();
+        $before = $read();
+        // The task moves to that project after Quorum has selected it and before its write.
+        $this->race(self::TASK_UPDATE, static fn () => ["UPDATE tasks SET project_id=$other WHERE id=$task"]);
+        self::assertTrue($this->act($poll, 'schedule', ['option' => $b], null, $errors, $notice));
+        self::assertTrue($this->raced());
+        $after = $read();
+        self::assertSame($other, (int)$after['project_id']);
+        foreach (['title', 'description', 'date_started', 'date_due', 'is_active', 'date_completed', 'date_modification'] as $field) {
+            self::assertSame($before[$field], $after[$field], "Quorum changed $field of a task in another project");
+        }
+        self::assertStringContainsString('#'.$task, (string)$notice);
+        self::assertStringContainsString('left this project', (string)$notice);
+        // The poll stays scheduled with no task, and Create the task adds one in its own project.
+        $row = $this->row($poll);
+        self::assertSame(['scheduled', $b, null, null],
+            [$row['status'], (int)$row['final_option_id'], $row['task_id'], $row['task_ref']]);
+        self::assertNull($this->polls->poll($this->p, $poll)['task']);
+        self::assertTrue($this->act($poll, 'task'));
+        $new = $this->container['db']->table('tasks')->eq('id', (int)$this->row($poll)['task_id'])->findOne();
+        self::assertNotSame($task, (int)$new['id']);
+        self::assertSame([$this->p, 1930498200], [(int)$new['project_id'], (int)$new['date_started']]);
+        self::assertSame($before['date_started'], $read()['date_started']);
+    }
+
+    public function testScheduleAndCreateTaskAtOnceMakeOneTask(): void
+    {
+        $poll = $this->poll();
+        [$a] = $this->options($poll);
+        $retry = null;
+        $retryErrors = [];
+        // Create the task is pressed in another tab while the schedule's own task is being saved.
+        $this->race(self::TASK_INSERT, function () use ($poll, &$retry, &$retryErrors) {
+            $retry = $this->act($poll, 'task', [], null, $retryErrors);
+            return [];
+        });
+        self::assertTrue($this->act($poll, 'schedule', ['option' => $a], null, $errors, $notice));
+        self::assertTrue($this->raced());
+        $tasks = $this->tasks();
+        self::assertCount(1, $tasks, 'the schedule and the retry each created a task');
+        self::assertNull($notice);
+        self::assertFalse($retry);
+        self::assertStringContainsString('still creating', $retryErrors['form'] ?? '');
+        self::assertSame((int)$tasks[0]['id'], (int)$this->row($poll)['task_id']);
+        // Once linked, pressing it again changes nothing.
+        self::assertTrue($this->act($poll, 'task'));
+        self::assertCount(1, $this->tasks());
+
+        // A creation cut off before it linked anything keeps Create the task waiting; Reopen and Schedule reserve anew.
+        $next = $this->poll();
+        self::assertTrue($this->act($next, 'schedule', ['option' => $this->options($next)[0]]));
+        $this->container['taskModel']->remove((int)$this->row($next)['task_id']);
+        $this->container['db']->table('quorum_polls')->eq('id', $next)->update(['task_ref' => 'quorum-cut-off']);
+        self::assertFalse($this->act($next, 'task', [], null, $errors));
+        self::assertStringContainsString('still creating', $errors['form']);
+        self::assertTrue($this->act($next, 'reopen'));
+        self::assertTrue($this->act($next, 'schedule', ['option' => $this->options($next)[1]], null, $errors, $notice));
+        self::assertNull($notice);
+        self::assertSame(1930498200, (int)$this->container['db']->table('tasks')->eq('id', (int)$this->row($next)['task_id'])
+            ->findOneColumn('date_started'));
+    }
+
+    public function testATaskThatLostItsLinkIsReported(): void
+    {
+        $poll = $this->poll();
+        [$a, $b] = $this->options($poll);
+        // While this schedule's task is being saved, another tab reopens the poll and schedules another time.
+        $this->race(self::TASK_INSERT, function () use ($poll, $b) {
+            self::assertTrue($this->act($poll, 'reopen'));
+            self::assertTrue($this->act($poll, 'schedule', ['option' => $b]));
+            return [];
+        });
+        self::assertTrue($this->act($poll, 'schedule', ['option' => $a], null, $errors, $notice));
+        self::assertTrue($this->raced());
+        $tasks = array_column($this->tasks(), null, 'id');
+        self::assertCount(2, $tasks);
+        $linked = (int)$this->row($poll)['task_id'];
+        self::assertSame(1930498200, (int)$tasks[$linked]['date_started']);
+        $unlinked = (int)current(array_diff(array_keys($tasks), [$linked]));
+        self::assertStringContainsString('task #'.$unlinked, (string)$notice);
+    }
+
+    public function testThrownCreationNeverAdoptsAnotherTaskWithTheSameTitle(): void
+    {
+        $tasks = $this->container['taskCreationModel'];
+        $column = (int)$this->container['columnModel']->getFirstColumnId($this->p);
+        $project = $this->p;
+        $lead = $this->lead;
+        $unrelated = 0;
+        $this->container['hook']->on('model:task:creation:prepare', function (array &$values) use (&$unrelated, $tasks, $column, $project, $lead) {
+            if ($unrelated !== 0 || !str_starts_with((string)($values['reference'] ?? ''), 'quorum-')) {
+                return;
+            }
+            // The same person saves an unrelated task with the same title in another tab; then this creation fails.
+            $unrelated = -1;
+            $unrelated = (int)$tasks->create(['title' => 'Seed swap planning', 'project_id' => $project,
+                'column_id' => $column, 'creator_id' => $lead, 'owner_id' => $lead]);
+            throw new \RuntimeException('Refused before saving');
+        });
+        $poll = $this->poll();
+        self::assertTrue($this->act($poll, 'schedule', ['option' => $this->options($poll)[0]], null, $errors, $notice));
+        self::assertGreaterThan(0, $unrelated);
+        $row = $this->row($poll);
+        self::assertNotSame($unrelated, (int)$row['task_id'], 'Quorum adopted an unrelated task with the same title');
+        self::assertSame([null, null], [$row['task_id'], $row['task_ref']]);
+        self::assertStringContainsString('Check the board', (string)$notice);
+        self::assertCount(1, $this->tasks());
+        // The poll can still get its own task.
+        self::assertTrue($this->act($poll, 'task'));
+        self::assertNotContains((int)$this->row($poll)['task_id'], [0, $unrelated]);
+        self::assertCount(2, $this->tasks());
     }
 
     public function testWithdrawKeepsAnswersAndUndoRestores(): void

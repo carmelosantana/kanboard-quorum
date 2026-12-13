@@ -7,6 +7,8 @@ use Kanboard\Core\Security\Role;
 use Kanboard\Plugin\Quorum\Api\Procedure;
 use Kanboard\Plugin\Quorum\Model\Polls;
 use Kanboard\Plugin\Quorum\Plugin;
+use PicoDb\Database;
+use PicoDb\StatementHandler;
 
 trait QuorumHarness
 {
@@ -82,22 +84,39 @@ trait QuorumHarness
         return $this->container['db']->table('quorum_polls')->eq('id', $poll)->findOne() ?: [];
     }
 
+    /** Matches the statement that writes or inserts a task row, whoever builds it. */
+    private const TASK_UPDATE = '/^UPDATE\\s+["`]?tasks["`]?\\s/i';
+    private const TASK_INSERT = '/^INSERT\\s+INTO\\s+["`]?tasks["`]?\\s/i';
+
     private function tasks(): array
     {
         return $this->container['db']->table('tasks')->asc('id')->findAll();
     }
 
     /**
-     * Runs $other (plain SQL through exec, so it is not hooked itself) once, right before the first prepared statement
-     * starting with $prefix: another request committing between this request's check and its write.
+     * Runs $other once, right before the first prepared statement starting with $prefix (or matching it, when it is a
+     * /regex/): another request committing between this request's check and its write. $other returns plain SQL to run
+     * through exec, or calls the model itself and returns []; either way nothing it runs is hooked again.
      */
     private function race(string $prefix, callable $other): void
     {
-        $pdo = $this->container['db']->getConnection();
+        $db = $this->container['db'];
+        $pdo = $db->getConnection();
         $pdo->setAttribute(\PDO::ATTR_STATEMENT_CLASS, [RaceStatement::class]);
-        RaceStatement::$next = [$prefix, static function () use ($pdo, $other): void {
-            foreach ((array)$other() as $sql) {
-                $pdo->exec($sql);
+        // PicoDb keeps one statement handler per connection, still holding the paused statement's state, so the other
+        // request gets a handler of its own while it runs.
+        $swap = \Closure::bind(static function (Database $db, StatementHandler $handler): StatementHandler {
+            [$old, $db->statementHandler] = [$db->statementHandler, $handler];
+            return $old;
+        }, null, Database::class);
+        RaceStatement::$next = [$prefix, static function () use ($db, $pdo, $other, $swap): void {
+            $paused = $swap($db, new StatementHandler($db));
+            try {
+                foreach ((array)$other() as $sql) {
+                    $pdo->exec($sql);
+                }
+            } finally {
+                $swap($db, $paused);
             }
         }];
     }
