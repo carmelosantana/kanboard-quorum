@@ -374,6 +374,43 @@ final class PollsTest extends Base
         self::assertSame((int)$this->tasks()[0]['id'], (int)$this->row($poll)['task_id']);
     }
 
+    public function testRewrittenReferenceIsLinkedByTheReturnedId(): void
+    {
+        $this->container['hook']->on('model:task:creation:prepare', function (array &$values) {
+            $values['reference'] = 'rewritten';
+        });
+        $poll = $this->poll();
+        self::assertTrue($this->act($poll, 'schedule', ['option' => $this->options($poll)[0]], null, $errors, $notice));
+        self::assertNull($notice);
+        self::assertSame((int)$this->tasks()[0]['id'], (int)$this->row($poll)['task_id']);
+    }
+
+    public function testStaleRevisionsAreRefusedByEveryClaim(): void
+    {
+        $poll = $this->poll();
+        $old = $this->revision($poll);
+        self::assertTrue($this->act($poll, 'edit', ['title' => 'Renamed', 'note' => '', 'length' => '60', 'times' => []]));
+        foreach (['cancel', 'schedule'] as $action) {
+            self::assertFalse($this->act($poll, $action, ['option' => $this->options($poll)[0]], $old, $errors), $action);
+            self::assertArrayHasKey('stale', $errors, $action);
+        }
+        self::assertSame('open', $this->row($poll)['status']);
+        self::assertTrue($this->act($poll, 'cancel'));
+        $cancelled = $this->revision($poll);
+        self::assertTrue($this->act($poll, 'reopen', [], $cancelled));
+        self::assertTrue($this->act($poll, 'cancel'));
+        self::assertFalse($this->act($poll, 'delete', [], $cancelled, $errors));
+        self::assertFalse($this->act($poll, 'reopen', [], $old, $errors));
+        self::assertSame('cancelled', $this->row($poll)['status']);
+        self::assertTrue($this->act($poll, 'reopen'));
+        self::assertTrue($this->act($poll, 'schedule', ['option' => $this->options($poll)[0]]));
+        $scheduled = $this->revision($poll);
+        self::assertTrue($this->act($poll, 'reopen'));
+        self::assertTrue($this->act($poll, 'schedule', ['option' => $this->options($poll)[1]]));
+        self::assertFalse($this->act($poll, 'reopen', [], $scheduled, $errors));
+        self::assertSame('scheduled', $this->row($poll)['status']);
+    }
+
     public function testListenerRollbackLeavesNoTaskAndARetryWorks(): void
     {
         $once = true;

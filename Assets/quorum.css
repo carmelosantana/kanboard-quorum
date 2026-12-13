@@ -1,0 +1,157 @@
+.quorum {
+    --quorum-line: var(--border, #c9cfd4);
+    --quorum-soft: var(--muted, #eef2f4);
+    --quorum-accent: var(--primary, #1f5f8b);
+    --quorum-on-accent: var(--primary-foreground, #fff);
+    --quorum-yes: var(--success, #2f7d4f);
+    --quorum-maybe: var(--warning, #b7791f);
+    --quorum-no: var(--muted-foreground, #6b7378);
+    --quorum-danger: var(--destructive-text, var(--destructive, #a33a2b));
+    color: var(--foreground, inherit);
+    max-width: 50rem;
+    margin: 1.25rem auto 5rem;
+    padding: 0 .9rem;
+    overflow-wrap: anywhere;
+    box-sizing: border-box;
+}
+.quorum *, .quorum *::before, .quorum *::after { box-sizing: border-box; }
+.quorum :is(h1, h2, h3, p, form, ul, ol, fieldset, label) { margin: 0; min-width: 0; max-width: 100%; }
+.quorum h1 { font-size: 1.6rem; font-weight: 650; line-height: 1.25; }
+.quorum h2 { font-size: 1.1rem; font-weight: 620; margin-bottom: .5rem; }
+.quorum h3 { font-size: 1rem; font-weight: 600; margin: 1rem 0 .4rem; }
+.quorum h1 .fa { color: var(--quorum-accent); }
+.quorum small, .quorum .quorum-hint, .quorum .quorum-meta, .quorum .quorum-zone, .quorum .quorum-card-meta {
+    color: var(--muted-foreground, #5d666b);
+}
+.quorum .quorum-line { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.quorum .quorum-head { justify-content: space-between; margin-bottom: 1rem; }
+.quorum summary { cursor: pointer; font-weight: 600; padding: .55rem 0; }
+.quorum :is(button, summary, a, input, select, textarea) { scroll-margin-block: 5rem; }
+.quorum :is(input, select, textarea) { width: 100%; min-height: 2.75rem; margin-top: .3rem; display: block; }
+.quorum input[type=hidden] { display: none; }
+.quorum textarea { min-height: 2.75rem; height: 5.5rem; resize: vertical; }
+.quorum button { min-height: 2.75rem; cursor: pointer; }
+.quorum button:disabled { opacity: .65; cursor: progress; }
+.quorum .quorum-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.quorum-project { position: relative; }
+.quorum-project > div {
+    position: absolute; right: 0; z-index: 5; min-width: 12rem; max-width: 80vw; padding: .3rem;
+    background: var(--popover, var(--card, Canvas)); color: var(--popover-foreground, CanvasText);
+    border: 1px solid var(--quorum-line); border-radius: var(--radius, .5rem);
+}
+.quorum-project a { display: block; padding: .6rem .7rem; text-decoration: none; color: inherit; }
+.quorum-project a[aria-current] { font-weight: 650; }
+
+.quorum .quorum-new, .quorum .quorum-panel, .quorum .quorum-banner, .quorum .quorum-callout, .quorum .quorum-time, .quorum .quorum-card {
+    border: 1px solid var(--quorum-line);
+    border-radius: var(--radius, .6rem);
+    background: var(--card, Canvas);
+    color: var(--card-foreground, CanvasText);
+}
+.quorum .quorum-new { margin-bottom: 1rem; }
+.quorum-new > summary { padding: .8rem 1rem; color: var(--quorum-accent); }
+.quorum .quorum-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .9rem 1rem; padding: .25rem 1rem 1rem; align-items: start; }
+.quorum-manage .quorum-form { padding-inline: 0; }
+.quorum .quorum-form label, .quorum legend { font-weight: 550; }
+.quorum .quorum-span { grid-column: 1 / -1; }
+.quorum fieldset { border: 0; padding: 0; }
+.quorum legend { padding: 0; margin-bottom: .2rem; }
+.quorum legend small { font-weight: 400; }
+.quorum .quorum-row { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: .3rem .7rem; margin-top: .45rem; }
+.quorum .quorum-row label { font-weight: 400; font-size: .9rem; }
+.quorum .quorum-row .quorum-error { grid-column: 1 / -1; }
+.quorum .quorum-error, .quorum .quorum-alert { color: var(--quorum-danger); font-weight: 500; }
+.quorum .quorum-error { display: block; margin-top: .25rem; }
+.quorum [aria-invalid=true] { border-color: var(--quorum-danger); }
+.quorum-new .quorum-alert { padding: 0 1rem .5rem; }
+.quorum .quorum-alert { margin: .6rem 0; }
+.quorum .quorum-link {
+    background: none; border: 0; padding: .4rem 0; color: var(--quorum-accent); font: inherit; font-weight: 550;
+    text-decoration: underline; text-underline-offset: .2em;
+}
+.quorum .quorum-quiet { color: var(--muted-foreground, #5d666b); font-weight: 400; }
+
+.quorum-tabs { display: flex; gap: .3rem; margin: .4rem 0 .9rem; overflow-x: auto; }
+.quorum-tabs a { padding: .6rem .95rem; border-radius: 2rem; text-decoration: none; color: inherit; white-space: nowrap; }
+.quorum-tabs a[aria-current] { background: var(--quorum-accent); color: var(--quorum-on-accent); }
+.quorum .quorum-cards { list-style: none; padding: 0; display: grid; gap: .6rem; }
+.quorum .quorum-card { display: grid; gap: .3rem; padding: .85rem 1rem; text-decoration: none; }
+.quorum .quorum-card:hover, .quorum .quorum-card:focus-visible { border-color: var(--quorum-accent); }
+.quorum .quorum-card-title { font-weight: 620; font-size: 1.05rem; }
+.quorum .quorum-card-meta { font-size: .9rem; }
+.quorum .quorum-empty { padding: 1rem 0; color: var(--muted-foreground, #5d666b); }
+.quorum .quorum-pager { justify-content: space-between; margin-top: 1rem; }
+.quorum .quorum-pill {
+    display: inline-block; width: fit-content; padding: .1rem .55rem; border-radius: 2rem; font-size: .8rem; font-weight: 600;
+    background: var(--quorum-soft); color: var(--foreground, #23313a);
+}
+.quorum .quorum-pill-accent, .quorum .quorum-status-open { background: var(--quorum-accent); color: var(--quorum-on-accent); }
+.quorum .quorum-status-scheduled { background: var(--quorum-yes); color: var(--background, #fff); }
+
+.quorum-back { display: inline-block; margin-bottom: .6rem; }
+.quorum-poll-head { margin-bottom: .8rem; }
+.quorum-poll-head .quorum-meta { margin-top: .35rem; display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.quorum .quorum-note { white-space: pre-wrap; margin-top: .55rem; line-height: 1.5; }
+.quorum .quorum-banner, .quorum .quorum-callout { padding: .8rem 1rem; margin: .8rem 0; display: grid; gap: .55rem; }
+.quorum .quorum-banner { border-color: var(--quorum-yes); }
+.quorum .quorum-banner .fa-calendar-check-o { color: var(--quorum-yes); }
+.quorum .quorum-banner-muted { border-color: var(--quorum-line); }
+.quorum .quorum-callout { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; border-color: var(--quorum-accent); }
+.quorum .quorum-zone { margin: .9rem 0 .5rem; font-size: .92rem; }
+.quorum .quorum-inline { display: inline; }
+
+.quorum .quorum-times { list-style: none; padding: 0; display: grid; gap: .65rem; }
+.quorum .quorum-time { padding: .8rem .9rem; display: grid; gap: .55rem; scroll-margin-top: 6rem; }
+.quorum .quorum-time.is-best { border-color: var(--quorum-accent); box-shadow: inset 4px 0 0 var(--quorum-accent); }
+.quorum .quorum-time.is-final { border-color: var(--quorum-yes); box-shadow: inset 4px 0 0 var(--quorum-yes); }
+.quorum .quorum-time.is-past { opacity: .75; }
+.quorum .quorum-time:target { outline: 2px solid var(--ring, var(--quorum-accent)); outline-offset: 2px; }
+.quorum .quorum-when { display: flex; flex-wrap: wrap; gap: .25rem .6rem; align-items: baseline; }
+.quorum .quorum-clock { font-variant-numeric: tabular-nums; font-size: 1.05rem; }
+.quorum .quorum-tally { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .7rem; font-size: .9rem; }
+.quorum .quorum-bar { display: inline-flex; width: 7rem; height: .5rem; border-radius: 1rem; overflow: hidden; background: var(--quorum-soft); }
+.quorum .quorum-bar-yes { background: var(--quorum-yes); }
+.quorum .quorum-bar-maybe { background: var(--quorum-maybe); }
+.quorum .quorum-answer { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .4rem; }
+.quorum .quorum-choice {
+    border: 1px solid var(--quorum-line); border-radius: var(--radius, .5rem); background: var(--background, Canvas);
+    color: inherit; font: inherit; font-weight: 550; padding: .5rem .4rem; min-height: 2.75rem;
+}
+.quorum .quorum-choice:hover { border-color: var(--quorum-accent); }
+.quorum .quorum-choice:focus-visible { outline: 2px solid var(--ring, var(--quorum-accent)); outline-offset: 2px; }
+.quorum .quorum-choice-yes[aria-pressed=true] { background: var(--quorum-yes); border-color: var(--quorum-yes); color: var(--background, #fff); }
+.quorum .quorum-choice-maybe[aria-pressed=true] { background: var(--quorum-maybe); border-color: var(--quorum-maybe); color: #1d1606; }
+.quorum .quorum-choice-no[aria-pressed=true] { background: var(--foreground, #2d3438); border-color: var(--foreground, #2d3438); color: var(--background, #fff); }
+.quorum .quorum-time-foot { justify-content: space-between; }
+.quorum .quorum-who ul { list-style: none; padding: 0; display: grid; gap: .25rem; }
+.quorum .quorum-dot { display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; margin-right: .4rem; background: var(--quorum-no); }
+.quorum .quorum-dot-yes { background: var(--quorum-yes); }
+.quorum .quorum-dot-maybe { background: var(--quorum-maybe); }
+.quorum .quorum-mine { font-size: .9rem; }
+.quorum .quorum-pending { margin: .9rem 0; line-height: 1.5; }
+
+.quorum .quorum-panel { padding: .8rem 1rem; margin: 1rem 0; }
+.quorum .quorum-panel > summary { padding: 0; }
+.quorum .quorum-panel[open] > summary { margin-bottom: .6rem; }
+.quorum .quorum-schedule select { flex: 1 1 14rem; width: auto; margin: 0; }
+.quorum .quorum-schedule button { flex: 0 0 auto; }
+.quorum .quorum-hint { font-size: .88rem; margin-top: .5rem; }
+.quorum .quorum-scroll { overflow-x: auto; max-width: 100%; }
+.quorum .quorum-grid { border-collapse: collapse; font-size: .88rem; min-width: 100%; }
+.quorum .quorum-grid :is(th, td) { border-bottom: 1px solid var(--quorum-line); padding: .4rem .55rem; text-align: center; white-space: nowrap; }
+.quorum .quorum-grid th[scope=row] { text-align: left; font-weight: 550; }
+.quorum .quorum-cell-yes { color: var(--quorum-yes); font-weight: 650; }
+.quorum .quorum-cell-maybe { color: var(--quorum-maybe); font-weight: 600; }
+.quorum .quorum-withdrawn { list-style: none; padding: 0; display: grid; gap: .3rem; }
+.quorum .quorum-withdrawn li { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+.quorum .quorum-danger { margin-top: 1.2rem; border-top: 1px solid var(--quorum-line); padding-top: .9rem; }
+.quorum .quorum-confirm > summary { color: var(--quorum-danger); }
+.quorum .quorum-confirm p { margin: .3rem 0 .6rem; }
+
+@media (max-width: 40rem) {
+    .quorum { margin-top: .8rem; padding: 0 .6rem; }
+    .quorum h1 { font-size: 1.35rem; }
+    .quorum .quorum-form { grid-template-columns: minmax(0, 1fr); }
+    .quorum .quorum-schedule :is(select, button) { flex: 1 1 100%; }
+}
