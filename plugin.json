@@ -1,0 +1,15 @@
+{
+    "name": "Quorum",
+    "description": "Ask project members which times work, see who can come and schedule the winner as a dated task.",
+    "version": "0.1.0",
+    "author": "Carmelo Santana",
+    "license": "MIT",
+    "homepage": "https://github.com/carmelosantana/kanboard-quorum",
+    "kanboard_version": ">=1.2.47",
+    "php_version": ">=8.4",
+    "requires": [],
+    "recommends": [
+        {"plugin":"Harbor","min_version":"2.8.0","reason":"App launcher and theme"},
+        {"plugin":"Switchboard","min_version":"1.4.0","reason":"Find polls in the command palette"}
+    ]
+}
