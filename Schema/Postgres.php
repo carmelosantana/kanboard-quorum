@@ -5,7 +5,7 @@ const VERSION = 1;
 
 function version_1(\PDO $pdo): void
 {
-    $pdo->exec('CREATE TABLE quorum_polls (
+    $pdo->exec('CREATE TABLE IF NOT EXISTS quorum_polls (
         id SERIAL PRIMARY KEY,
         project_id INTEGER NOT NULL,
         organizer_id INTEGER NULL,
@@ -25,8 +25,8 @@ function version_1(\PDO $pdo): void
         FOREIGN KEY (organizer_id) REFERENCES users(id) ON DELETE SET NULL,
         FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE SET NULL
     )');
-    $pdo->exec('CREATE INDEX quorum_poll_list ON quorum_polls (project_id, status, id)');
-    $pdo->exec('CREATE TABLE quorum_options (
+    $pdo->exec('CREATE INDEX IF NOT EXISTS quorum_poll_list ON quorum_polls (project_id, status, id)');
+    $pdo->exec('CREATE TABLE IF NOT EXISTS quorum_options (
         id SERIAL PRIMARY KEY,
         poll_id INTEGER NOT NULL,
         starts_at BIGINT NOT NULL,
@@ -34,7 +34,7 @@ function version_1(\PDO $pdo): void
         UNIQUE (poll_id, starts_at),
         FOREIGN KEY (poll_id) REFERENCES quorum_polls(id) ON DELETE CASCADE
     )');
-    $pdo->exec('CREATE TABLE quorum_answers (
+    $pdo->exec('CREATE TABLE IF NOT EXISTS quorum_answers (
         option_id INTEGER NOT NULL,
         user_id INTEGER NOT NULL,
         answer VARCHAR(5) NOT NULL,
@@ -43,5 +43,5 @@ function version_1(\PDO $pdo): void
         FOREIGN KEY (option_id) REFERENCES quorum_options(id) ON DELETE CASCADE,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     )');
-    $pdo->exec('CREATE INDEX quorum_answer_user ON quorum_answers (user_id)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS quorum_answer_user ON quorum_answers (user_id)');
 }
