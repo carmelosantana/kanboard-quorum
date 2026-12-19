@@ -282,16 +282,17 @@ final class Polls extends Base
     }
 
     /** A page of polls in one status, newest first. */
-    public function page(int $project, string $status = 'open', int $offset = 0, ?bool &$more = null): array
+    public function page(int $project, string $status = 'open', int $offset = 0, ?bool &$more = null,
+        int $size = self::PAGE_SIZE): array
     {
         $more = false;
         if (!in_array($status, self::STATUSES, true) || $offset < 0 || !$this->allowed($project, 'view')) {
             return [];
         }
         $rows = $this->run('SELECT id,title,status,organizer_id,length,final_option_id,task_id FROM quorum_polls
-            WHERE project_id=? AND status=? ORDER BY id DESC LIMIT '.(self::PAGE_SIZE + 1).' OFFSET '.$offset,
+            WHERE project_id=? AND status=? ORDER BY id DESC LIMIT '.($size + 1).' OFFSET '.$offset,
             [$project, $status])->fetchAll(PDO::FETCH_ASSOC);
-        if (count($rows) > self::PAGE_SIZE) {
+        if (count($rows) > $size) {
             $more = true;
             array_pop($rows);
         }

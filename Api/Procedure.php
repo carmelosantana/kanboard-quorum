@@ -41,13 +41,7 @@ final class Procedure
         }
         $rows = $polls->page($project, $status, $offset, $more);
         return [
-            'polls' => array_map(static fn (array $r) => [
-                'id' => $r['id'], 'title' => $r['title'], 'status' => $r['status'], 'organizer' => $r['organizer'],
-                'length_minutes' => $r['length'], 'times' => $r['times'], 'answered' => $r['answered'],
-                'starts_at' => $r['starts_at'] === null ? null : Slots::iso($r['starts_at']),
-                'ends_at' => $r['ends_at'] === null ? null : Slots::iso($r['ends_at']),
-                'task_id' => $r['task_id'],
-            ], $rows),
+            'polls' => array_map(self::row(...), $rows),
             'next_offset' => $more ? $offset + Polls::PAGE_SIZE : null,
         ];
     }
@@ -61,6 +55,24 @@ final class Procedure
         if (!$poll) {
             throw new AccessDeniedException();
         }
+        return self::summary($poll);
+    }
+
+    /** One row of Polls::page(), as JSON-RPC and MCP show it. Not a method of either. */
+    public static function row(array $r): array
+    {
+        return [
+            'id' => $r['id'], 'title' => $r['title'], 'status' => $r['status'], 'organizer' => $r['organizer'],
+            'length_minutes' => $r['length'], 'times' => $r['times'], 'answered' => $r['answered'],
+            'starts_at' => $r['starts_at'] === null ? null : Slots::iso($r['starts_at']),
+            'ends_at' => $r['ends_at'] === null ? null : Slots::iso($r['ends_at']),
+            'task_id' => $r['task_id'],
+        ];
+    }
+
+    /** Polls::poll(), as JSON-RPC and MCP show it. Not a method of either. */
+    public static function summary(array $poll): array
+    {
         $options = [];
         foreach ($poll['options'] as $o) {
             if ($o['withdrawn']) {

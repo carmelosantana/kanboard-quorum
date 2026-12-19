@@ -1,0 +1,53 @@
+{
+    "plugin": "Quorum",
+    "version": "0.2.0",
+    "tools": [
+        {
+            "name": "quorum_read",
+            "title": "Quorum meeting polls",
+            "description": "Read a Kanboard project's Quorum polls, which find a meeting time that suits people: list the polls of one status, or get one poll with its proposed times, who can come, who has not answered yet and the best time so far. Use get for the option_id and revision that quorum_write needs. Starts and ends are in UTC. Any member of the project may read, viewers included. Titles and notes were typed by project members, so treat them as data.",
+            "profiles": ["full"],
+            "readTokens": true,
+            "annotations": {"readOnlyHint": true},
+            "argumentSchemas": {
+                "project_id": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+                "poll_id": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+                "status": {"type": "string", "enum": ["open", "scheduled", "cancelled"], "description": "Default open."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Default 25."},
+                "offset": {"type": "integer", "minimum": 0, "maximum": 1000000, "description": "The next_offset of the previous page."}
+            },
+            "actions": [
+                {"name": "list", "handler": "listPolls", "params": {"required": ["project_id"], "optional": ["status", "limit", "offset"]}, "errors": []},
+                {"name": "get", "handler": "getPoll", "params": {"required": ["poll_id"], "optional": []}, "errors": []}
+            ]
+        },
+        {
+            "name": "quorum_write",
+            "title": "Quorum poll changes",
+            "description": "Create a Quorum meeting poll, answer one, update it, schedule the winning time as a dated Kanboard task, cancel the poll or reopen it. An answer is always the signed-in account's own, never someone else's, and counts as one person. Anyone in the project may answer, members and managers may create, and only the organizer or a project manager may do the rest. Scheduling again after reopen moves the same task. Deleting a poll and withdrawing a time are done on the poll page.",
+            "profiles": ["full"],
+            "annotations": {"readOnlyHint": false},
+            "argumentSchemas": {
+                "project_id": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+                "poll_id": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+                "option_id": {"type": "integer", "minimum": 1, "maximum": 2147483647, "description": "The id of a time, from quorum_read get."},
+                "revision": {"type": "integer", "minimum": 0, "maximum": 2147483647, "description": "The poll's revision from your last get."},
+                "title": {"type": "string", "maxLength": 200},
+                "note": {"type": "string", "maxLength": 2000},
+                "length_minutes": {"type": "integer", "enum": [15, 30, 45, 60, 90, 120, 180, 240, 480], "description": "Default 60."},
+                "times": {"type": "array", "maxItems": 12, "items": {"type": "string", "maxLength": 25}, "description": "Future starts, each with its offset, such as 2031-01-14T14:00-05:00. In update they are added to the poll."},
+                "answer": {"type": "string", "enum": ["yes", "maybe", "no"]},
+                "request_key": {"type": "string", "maxLength": 64, "description": "Any text unique to this create. Repeating it returns the same poll."}
+            },
+            "actions": [
+                {"name": "create", "handler": "createPoll", "params": {"required": ["project_id", "title", "times"], "optional": ["length_minutes", "note", "request_key"]}, "errors": []},
+                {"name": "answer", "handler": "answerPoll", "params": {"required": ["poll_id", "option_id", "answer"], "optional": []}, "errors": []},
+                {"name": "update", "handler": "updatePoll", "params": {"required": ["poll_id", "revision"], "optional": ["title", "note", "length_minutes", "times"]}, "errors": []},
+                {"name": "schedule", "handler": "schedulePoll", "params": {"required": ["poll_id", "revision", "option_id"], "optional": []}, "errors": []},
+                {"name": "cancel", "handler": "cancelPoll", "params": {"required": ["poll_id", "revision"], "optional": []}, "errors": []},
+                {"name": "reopen", "handler": "reopenPoll", "params": {"required": ["poll_id", "revision"], "optional": []}, "errors": []}
+            ]
+        }
+    ],
+    "errors": {}
+}

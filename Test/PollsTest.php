@@ -22,8 +22,8 @@ final class PollsTest extends Base
     {
         $meta = json_decode(file_get_contents(__DIR__.'/../plugin.json'), true);
         self::assertSame($meta['version'], (new Plugin($this->container))->getPluginVersion());
-        self::assertSame(['Harbor', 'Switchboard'], array_column($meta['recommends'], 'plugin'));
-        self::assertSame(['2.8.0', '1.4.0'], array_column($meta['recommends'], 'min_version'));
+        self::assertSame(['Harbor', 'Switchboard', 'McpServer'], array_column($meta['recommends'], 'plugin'));
+        self::assertSame(['2.8.0', '1.4.0', '0.7.0'], array_column($meta['recommends'], 'min_version'));
         self::assertSame([], $meta['requires']);
     }
 
