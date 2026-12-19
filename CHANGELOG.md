@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 — Unreleased
+## 0.2.0 — 2026-12-19
 
 - Agents can read, create, answer, edit, schedule, cancel and reopen polls over MCP with `quorum_read` and
   `quorum_write`. Needs McpServer 0.7.0.
